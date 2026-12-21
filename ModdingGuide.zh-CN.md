@@ -38,6 +38,7 @@ English version: [ModdingGuide.md](ModdingGuide.md)
     - [响应掷取](#响应掷取)
     - [在控制台中查看掉落表](#在控制台中查看掉落表)
   - [保存模组数据](#保存模组数据)
+    - [游戏何时保存](#游戏何时保存)
   - [自定义 UI](#自定义-ui)
   - [纸质手册](#纸质手册)
     - [用编辑器制作手册](#用编辑器制作手册)
@@ -569,6 +570,7 @@ void RegisterItems(ModItemDirectory dir)
 | `OnModItemDirectoryInit` | 无 | 物品目录初始化（在此注册物品） | `ModItemDirectory` |
 | `OnGenerateCustomer*` | VeryEarly … VeryLate | 正在生成一名商店顾客 | `StoreClientManager` |
 | `OnGameLoaded*` | Init … Late | 存档载入完成 | 无 |
+| `OnGameSaving` / `OnGameSaved` | 无 | 游戏即将保存，尚未编码任何内容 / 保存结束。每次保存都会触发：当晚的存档和白天的自动存档（见[游戏何时保存](#游戏何时保存)） | 无 |
 | `OnShutterOpened*` / `OnShutterClosed*` | Early, Late | 商店卷帘门打开 / 关闭 | 无 |
 | `OnGoingSleep*` / `OnWakingUp*` | Early, Late | 玩家入睡 / 醒来 | 无 |
 | `OnLeavingStore*` / `OnReturningStore*` | Early, Late | 玩家离开 / 返回店面 | 无 |
@@ -755,14 +757,36 @@ ModHelper.ClearModData("my_mod_id");     // 清除你的模组在本局中存的
 
 规则：
 
-- **按局保存。** 数据是存档槽的一部分：每次游戏保存（每晚）时写入，载入时恢复，新游戏时为空。玩家入睡之前写的任何东西都会进当晚的存档。保存之后的写入保留在内存中，进入下一次存档。
+- **按局保存。** 数据是存档槽的一部分：每次游戏保存时写入，载入时恢复，新游戏时为空。游戏每晚保存，白天也会保存（见[游戏何时保存](#游戏何时保存)），所以请在数值变化时就写入，不要等到晚上。保存之后的写入保留在内存中，进入下一次存档。
 - **在一局游戏载入期间可用。** 从 `ModHook.OnGameLoadedInit` 开始可以读取。在主菜单中或一局游戏载入之前的调用不做任何事并返回回退值，写入时会给出警告。
 - **值是字符串。** 游戏永远不需要知道你的类型，所以即使你的模组更新或被移除，存档依然能载入。结构化数据请自行序列化为 JSON；`JsonUtility` 最简单。`Int`、`Float` 和 `Bool` 辅助方法会为你做格式化和解析，与文化设置无关。
 - **禁用的模组保留其数据。** 模组被关闭时不会清理任何东西，所以重新启用会恢复其状态。如果你的模组想要一个干净的开始，请自己调用 `ClearModData`。
 - **保持小巧。** 这个存储在每次保存时都会写入。几 KB 没问题；不要往里塞大块数据或每帧的数据。
 - **它不是用来存物品数据的。** 属于某个特定物品的东西应放在该物品的标签上（`item.ModifyTag` / `GetTagReadonly`），它们随物品保存并跟随物品移动。
 
-**文件。** 对于不按局保存的数据（缓存、导出、玩家手动编辑的东西），`ModHelper` 提供了无需 `files` 能力的文件辅助方法：`ReadModFileText` / `ReadModFileBytes` / `ModFileExists` 读取你的模组文件夹（`GetModFolder` 告诉你它在哪里），`LoadModAssetBundle` 从中加载资源包；`GetModDataFolder`、`ModDataFileExists`、`ReadModDataFileText` / `Bytes`、`WriteModDataFileText` / `Bytes`、`DeleteModDataFile` 和 `ListModDataFiles` 读写存档位置下属于你的文件夹。只接受相对路径。传入别的模组的 id 可以读取它的数据文件夹，但只有你自己的 id 能写入或删除。示例和规则见[不声明能力也能读写文件](#不声明能力也能读写文件)。
+### 游戏何时保存
+
+游戏每晚在玩家入睡时保存。白天它也会自行保存（自动存档）：当玩家已有一段时间没有存档（间隔由玩家在选项中选择），并且商店处于安静的时刻：
+
+- 早晨，卷帘门打开之前；
+- 商店营业中，队伍已经结束且柜台前没有人；
+- 傍晚，卷帘门已关闭且玩家在店内。
+
+柜台前有顾客或队伍中有人等候时、对话或通话进行中、玩家不在店内时，都不会自动存档。玩家也可以在选项中关闭自动存档（此时 `EmporiumOption.AutosaveEnabled` 为 false），这样就只剩当晚的存档和玩家手动进行的存档。
+
+这对你的模组意味着：
+
+- **存档可能在傍晚或商店营业中被载入**，而不只是早晨。`OnGameLoaded*` 照常触发；如果你的模组按一天中的时段做准备，请读取 `PlayerStore.Instance.storeState`（`MORNING`、`OPEN` 或 `CLOSED`）。载入一个营业中的存档后，`OnShutterOpened*` 和 `OnGenerateCustomer*` 当天不会再次触发，因为开门发生在存档之前。
+- **你的模组为当天保存在内存中的状态会在这样的载入中丢失。** 请在它变化时就写入模组数据或物品标签，或者在 `ModHook.OnGameSaving` 中写入：它在每次保存开始时触发，早于任何内容被编码。在那里，`PlayerStore.Instance.IsAutosaving` 对自动存档为 true，对当晚的存档为 false。保存结束时触发 `ModHook.OnGameSaved`。
+- **在你的模组无法被保存期间拦住自动存档**（你自己的场景正在进行、某个窗口把物品放在商店库存之外）：调用 `ModHelper.BlockAutosave("my_mod_id", "delivery scene running")`，结束后调用 `ModHelper.UnblockAutosave("my_mod_id")`。拦截会一直持续到你解除它或你的模组被停止，当晚的存档永远不会被拦截。
+- **你加入队伍的顾客无需任何处理。** 只要有人在等候或站在柜台前，就不会自动存档。
+- **排在 `PlayerStore.Instance.nightlyAction` 中的动作会拦住自动存档**，直到它们运行完毕，因为它们是代码，存档无法保存它们。
+- 打在 `PlayerStore.SaveGame` 上的补丁对两种保存都会运行。
+- **暂停菜单的保存游戏按钮进行的存档与自动存档相同**，只是由玩家主动触发。此时 `IsAutosaving` 同样为 true；上面所有会拦住自动存档的情况（包括 `BlockAutosave`）都会让该按钮变灰。存档快捷键（`KeyBindHelper.SAVE_GAME`，默认 F5）无需打开菜单即可进行同样的存档，并在相同的时刻被拒绝。
+
+在 F8 控制台中，`autosave-status` 显示距上次保存的时间以及此刻是什么在阻止自动存档，`autosave-now` 立即进行一次自动存档。
+
+**文件。** 对于不按局保存的数据（缓存、导出、玩家手动编辑的东西），`ModHelper` 提供了无需 `files` 能力的文件辅助方法：`ReadModFileText` / `ReadModFileBytes` / `ModFileExists` 读取你的模组文件夹（`GetModFolder` 告诉你它在哪里），`LoadModAssetBundle` 从中加载资源包，`SetModVideoFile` 让 `VideoPlayer` 播放其中的视频文件；`GetModDataFolder`、`ModDataFileExists`、`ReadModDataFileText` / `Bytes`、`WriteModDataFileText` / `Bytes`、`DeleteModDataFile` 和 `ListModDataFiles` 读写存档位置下属于你的文件夹。只接受相对路径。传入别的模组的 id 可以读取它的数据文件夹，但只有你自己的 id 能写入或删除。示例和规则见[不声明能力也能读写文件](#不声明能力也能读写文件)。
 
 ---
 
@@ -1494,7 +1518,7 @@ GunHelper.DisassemblyYields["my_mod_id.carbine"] = new[] { ("gun_part", 3), ("sc
 
 ## 窗口与显示器
 
-把游戏横跨到第二块显示器、在游戏旁边停靠一个伴随窗口、或恢复某种布局的模组，需要在同一个坐标空间里知道窗口和各显示器的位置。`Screen.GetDisplayLayout` 没有位置信息，`Screen.MoveMainWindowTo` 会吸附到单块显示器，而自己调用 user32 属于 `native` 能力，2026 年 12 月 10 日起被拒绝。所以由游戏来发出这些调用，而且只针对它自己的窗口：
+把游戏横跨到第二块显示器、在游戏旁边停靠一个伴随窗口、或恢复某种布局的模组，需要在同一个坐标空间里知道窗口和各显示器的位置。`Screen.GetDisplayLayout` 没有位置信息，`Screen.MoveMainWindowTo` 会吸附到单块显示器，而自己调用 user32 属于 `native` 代码，会被拒绝。所以由游戏来发出这些调用，而且只针对它自己的窗口：
 
 ```csharp
 if (!ModHelper.IsWindowControlSupported()) return;   // 仅限 Windows 玩家版本（含 Proton）；编辑器和 Mac 上为 false
@@ -1684,18 +1708,12 @@ MyMod/
 
 | 能力 | 触发条件 | 无需能力的替代方案 |
 |---|---|---|
-| `files` | `System.IO.File`、`FileStream`、`Directory`、`FileInfo`、`DirectoryInfo`（作为调用、作为 `typeof(...)` 标记以及作为泛型参数都算：`Activator.CreateInstance(typeof(FileStream), ...)` 也计入）、以路径打开的 `StreamReader` / `StreamWriter`、传入路径的 `XDocument` / `XmlDocument` / `XmlReader` / `XmlWriter`、`ZipFile`、内存映射文件、Windows 注册表（`Registry`）、`ScreenCapture`、`AssetBundle.LoadFromFile` / `LoadFromFileAsync` / `RecompressAssetBundleAsync`（`AssetBundle` 的其余成员，包括 `LoadFromMemory` 和 `LoadAsset`，是免费的）、`UnityEngine.Windows.File`；Easy Save：`ES3File`、`ES3Writer`、`ES3Reader`、`ES3Directory`、带路径或两个字符串（键和文件）的 `ES3` 方法、`new ES3Settings(path)` 和 `settings.path =`（按键的 `ES3.Save(key, value)` 是免费的） | 设置用 `ModHelper.GetConfig`，局内数据用 `SetModData`，文件用 `ReadModFile*` 和 `*ModDataFile*`，模组文件夹里的资源包用 `LoadModAssetBundle`（见下文） |
-| `network` | `System.Net.*`（`HttpClient`、`WebClient`、套接字；`WebUtility` 和 `IPAddress` 除外）、`UnityWebRequest`、`WWW`、`Ping`、Steam 的 HTTP 与网络 API | 无，请声明 |
+| `files` | `System.IO.File`、`FileStream`、`Directory`、`FileInfo`、`DirectoryInfo`（作为调用、作为 `typeof(...)` 标记以及作为泛型参数都算：`Activator.CreateInstance(typeof(FileStream), ...)` 也计入）、以路径打开的 `StreamReader` / `StreamWriter`、传入路径的 `XDocument` / `XmlDocument` / `XmlReader` / `XmlWriter`、`new XmlTextReader(url)`、`new XPathDocument(uri)` 和 `new XmlTextWriter(path, encoding)`、`XStreamingElement.Save(path)`、`XmlSchemaSet.Add(namespace, uri)`、传入路径的 `DataSet` 和 `DataTable` 的 `ReadXml` / `WriteXml` / `ReadXmlSchema` / `WriteXmlSchema`、`XmlUrlResolver`、`XmlSecureResolver`、`XslCompiledTransform` 和 `XslTransform`（它们既能打开文件也能打开 URL）、`System.Drawing.Image` / `Bitmap` / `Icon`、`ZipFile`、内存映射文件、Windows 注册表（`Registry`）、`ScreenCapture`、`AssetBundle.LoadFromFile` / `LoadFromFileAsync` / `RecompressAssetBundleAsync`（`AssetBundle` 的其余成员，包括 `LoadFromMemory` 和 `LoadAsset`，是免费的）、`UnityEngine.Windows.File`；Easy Save：`ES3File`、`ES3Writer`、`ES3Reader`、`ES3Directory`、带路径或两个字符串（键和文件）的 `ES3` 方法、`new ES3Settings(path)` 和 `settings.path =`（按键的 `ES3.Save(key, value)` 是免费的） | 设置用 `ModHelper.GetConfig`，局内数据用 `SetModData`，文件用 `ReadModFile*` 和 `*ModDataFile*`，模组文件夹里的资源包用 `LoadModAssetBundle`（见下文） |
+| `network` | `System.Net.*`（`HttpClient`、`WebClient`、套接字；`WebUtility` 和 `IPAddress` 除外）、`UnityWebRequest`、`WWW`、`Ping`、Steam 的 HTTP 与网络 API、`System.Data` 的数据库客户端（`SqlClient`、`Odbc`、`OleDb`，以及 `DbConnection` / `DbCommand` / `DbDataAdapter` / `DbProviderFactory` 及其接口；`DataTable`、`DataSet` 和数据读取器是免费的，但它们读写 XML 文件的方法属于 `files`）、`UnityEngine.Networking.NetworkTransport` 和 `Match`、设置 `VideoPlayer.url`（自之后的某次更新起；`mod-scan` 现在就会列出它，`ModHelper.SetModVideoFile` 和 `VideoPlayer.clip` 是免费的），以及 Addressables 中从你指定的地址加载的部分：`LoadContentCatalogAsync`、`InternalIdTransformFunc`、`WebRequestOverride`、`AddResourceLocator`、`ResourceLocationBase`、`TextDataProvider`、`JsonAssetProvider`、`AssetBundleProvider`，以及你自己实现 `IResourceLocation`、`IResourceLocator` 或 `IResourceProvider` 的类（按键加载游戏自身的资源是免费的） | 无，请声明 |
 | `process` | 参数为字面 `http://` 或 `https://` 网址的 `Application.OpenURL`（指向你的模组页面或文档的链接）。启动程序永远不被允许，见下文 | `steam` 能力下的 `SteamFriends.ActivateGameOverlayToWebPage` 可改为在游戏内覆盖界面中打开链接 |
-| `dynamic-code` **（已弃用，2026 年 12 月 10 日的游戏更新将拒绝）** | `Assembly.Load*`、`AppDomain.Load`、`Reflection.Emit`、`Activator.CreateInstanceFrom`、`Activator.CreateInstance(assemblyName, ...)`、编译表达式树（`Expression.Compile()`）、`BinaryFormatter` 及其他 `Formatters` 反序列化器、`CSharpCodeProvider`。不计入：Harmony Transpiler 处理的 `OpCode` / `OpCodes`、`Label`、`LocalBuilder` 和 `ILGenerator`（没有 `DynamicMethod` 或 `TypeBuilder` 它们生成不了任何东西），所以普通的 Transpiler 不需要任何能力。运行时才到来的代码是扫描器从未见过的代码，所以这项能力和 `reflection-external` 一样正在退出 | 为了性能而编译的表达式树：`ModReflect.Method<TDelegate>`（只查找一次的已绑定委托）；不带 `TypeNameHandling` 的 `Newtonsoft.Json` 和 `JsonUtility` 一直是免费的；脚本或插件框架无法在创意工坊上发布 |
-| `native` **（已弃用，2026 年 12 月 10 日的游戏更新将拒绝）** | `DllImport`、`unsafe` 代码与指针、`calli`、`Marshal`、`UnsafeUtility`。原生调用能在没有任何可供扫描器检查的名称的情况下做任何事，所以这项能力和 `reflection-external` 一样正在退出 | 无：游戏模组不需要原生代码。如果某个游戏功能只能通过原生代码触及，请申请一个 `ModHelper` 入口 |
-| `reflection-external` **（已弃用，2026 年 12 月 10 日的游戏更新将拒绝）** | `Type.GetType`、`GetMethod` / `GetField` / `GetProperty` / `InvokeMember`、`Assembly.GetType` / `GetTypes`、使用**拼接出的**名称或类型的 `AccessTools` 或 `Traverse`（`someObject.GetType()`、运行时拼出的字符串），或者字面类型位于 `System.`、`UnityEngine.`、`HarmonyLib.`、`Steamworks.`、`ES3` 之下且成员名也不是字面量（UI 命名空间 `UnityEngine.UI`、`TMPro` 和 `UnityEngine.EventSystems` 是免费的；字面类型加字面成员，如 `typeof(List<GameItem>).GetConstructor(...)` 或 `AccessTools.Method(typeof(string), "Concat")`，按对该成员的直接调用来判断：除非该成员是规则拒绝或收取能力的，否则免费，所以 Transpiler 可以取得它需要的 BCL 成员；`System.Type`、`System.Reflection.*` 和 Harmony 自己的辅助类型仍属于 reflection-external）；C# 的 `dynamic` 关键字（它编译为运行时绑定器）。扫描器无法读取这种代码触及了什么，所以这项能力正在退出：`mod-scan` 和模组菜单现在会警告，2026 年 12 月 10 日的游戏更新将直接拒绝它 | `typeof(GameItem)` 或游戏类型的字面名称是免费的；其他情况见[反射](#反射)（`ModReflect`）和[依赖另一个模组](#依赖另一个模组) |
 | `steam` | 通过玩家的 Steam 会话调用任何 Steamworks.NET API：`SteamUserStats`、`SteamFriends`、`SteamUtils`、`SteamApps`、`SteamUser.GetSteamID`、`SteamUGC` 上的创意工坊查询、`Callback<T>` / `CallResult<T>`。`CSteamID`、`PublishedFileId_t` 等结构体和枚举是免费的。创意工坊写入、账户令牌和聊天永远不被允许（见下文） | 游戏已经通过 `ModWorkshop` 和模组菜单处理创意工坊；其他情况没有替代，请声明 |
 | `steam-auth` | `ModHelper.RequestSteamAuthTicket` 和 `CancelSteamAuthTicket`：游戏为你自己的服务器签发的 Steam 身份验证会话票证，让服务器能向 Steam 确认玩家是谁、是否拥有本游戏（见[向你的服务器证明玩家的 Steam 身份](#向你的服务器证明玩家的-steam-身份)）。不包含 `steam`，`steam` 也不包含它 | 无，请声明 |
 | `window` | `ModHelper.SetWindowClientRect`、`SetWindowClientPosition` 和 `ReleaseWindow`：以桌面像素移动和调整游戏自己的窗口，用于横跨第二块显示器或停靠布局（见[窗口与显示器](#窗口与显示器)）。读取显示器和窗口矩形无需能力 | 无，请声明 |
-| `threads` **（已弃用，2026 年 12 月 10 日的游戏更新将拒绝）** | 在游戏关闭你的模组之后仍会继续运行的代码：`new Thread` / `Thread.Start`、`ThreadPool.QueueUserWorkItem`、`System.Threading.Timer`、`System.Timers.Timer`、`Task.Run`、`new Task`、`Task.Start`、`Task.Delay`、`ContinueWith`、`Task.Factory.StartNew`、`Parallel.*`，以及在不属于你自己的 MonoBehaviour 上调用 `StartCoroutine` / `Invoke` / `InvokeRepeating`（在你自己的组件里用 `this` 调用没有问题）。被封禁的模组必须在当帧内停止，而没有人能停止它自己启动的线程 | `ModHelper.StartCoroutine`、`Delay` 和 `RunInBackground`，加载器停止模组时会一并取消它们（见[后台工作](#后台工作)） |
-
-只有游戏自己的类型（`Assembly-CSharp`）、你自己的类型、你的前置模组的类型、上面提到的 UI 命名空间，以及游戏自带的两个表现层库可以自由反射和打补丁：Febucci Text Animator（`Febucci.*`，打字机和文字特效，翻译模组可能需要挂钩它）和 DOTween（`DG.Tweening.*`、`DG.DemiLib.*`）。游戏 `Managed` 文件夹中的其他库（`Newtonsoft.Json`、开发者控制台 `QFSW.QC`、`RNGNeeds` 等）不是游戏自己的代码：调用它们的公开 API 和以前一样自由，但从 2026 年 12 月 10 日起，对它们打补丁，或不指明成员的反射，会像对系统类型打补丁一样算作 `reflection-external`（今天 `mod-scan` 把它列在 "from December 10, 2026" 之下）。扫描器会沿 IL 回溯到产生类型或名称的那条指令，可以穿过只赋值一次的局部变量（`Type t = typeof(X); t.GetMethod(...)`）和编译器生成的栈上副本；无法判断时（值来自方法调用、参数、`PropertyType`、多处赋值的局部变量、分支）按"拼接"处理，所以请优先写 `AccessTools.Method(typeof(PlayerStore), "ModCash")` 而不是用字符串拼出的 `AccessTools.Method("PlayerStore:ModCash")`，优先用 `typeof(X)` 而不是 `someObject.GetType()`。`typeof(游戏类型).Assembly.GetType("另一个游戏类型")` 之后对结果的查找按字面名称读取，和 `Type.GetType("字面名")` 一样免费；来自 `PropertyType`、参数或多处赋值的局部变量的 `Type` 则不是，此时该用 `ModReflect`。使用裸名称的 `AccessTools.TypeByName("Name")` 只有当游戏或你的模组确实有这个名字的类型时才免费（Harmony 也能按裸名称找到 `System` 类型，所以未知的裸名称按拼接处理）；其他情况请用带命名空间的名称。当类型确实只有运行时才知道时，用 [`ModReflect`](#反射)：由游戏替你查找并检查目标。
 
 多声明是允许的，玩家只是会看到更长的列表。用到却没声明会导致启用被拒绝，并列出发现的内容。
 
@@ -1708,25 +1726,37 @@ MyMod/
 - 指向浏览器配置、Steam 登录文件、Discord 数据或加密货币钱包的字符串常量；
 - 1024 个或更多 base64 字符组成的字符串常量（隐藏的载荷）；
 - 传入字面 `null` id 的 `Harmony.UnpatchAll()`，或 id 为 `"*"` 的任何 `Unpatch*` 调用（它们会移除所有模组的补丁，包括游戏自己的修复）。注意 `harmony.Unpatch(original, HarmonyPatchType.All)` 默认使用 `"*"`：请传入你自己的 id，即 `harmony.Unpatch(original, HarmonyPatchType.All, harmony.Id)`。以 `dse.` 开头的 id（游戏自己的补丁）同样会被拒绝；
-- 针对游戏模组加载器或信任代码的 Harmony 补丁或反射：`ModLoader`、`ModTrust`、`ModTrustRecord`、`ModFingerprint`、`ModTrustList`、`ModScanner`、`ModCapability`、`ModSecurityDebug`、`ModSteamRules`、`ModSteamGuard`、`ModSteamAuth`、`ModWorkshop`、`SteamManager`、`PaperBookRegistry`、`ModReflect`、`ModWindowControl`、`GunModPlacements`，或针对 Steamworks 类型 `SteamUGC`、`SteamRemoteStorage`、`SteamUser`、`SteamFriends`、`SteamMatchmaking`、`SteamAPI`、`SteamClient`、`SteamGameServer*` 及其背后的绑定；
+- 针对游戏模组加载器或信任代码的 Harmony 补丁或反射：`ModLoader`、`ModTrust`、`ModTrustRecord`、`ModFingerprint`、`ModTrustList`、`ModScanner`、`ModCapability`、`ModSecurityDebug`、`ModSteamRules`、`ModSteamGuard`、`ModSteamAuth`、`ModWorkshop`、`SteamManager`、`PaperBookRegistry`、`ModReflect`、`ModWindowControl`、`GunModPlacements`、`ModUIManager`、`ModEnablePromptUI`、`ModWarningUI`（"模组"菜单以及询问玩家的对话框；写成 `[HarmonyPatch(typeof(ModUIManager), "ShowMod")]` 的 `ModUIManager.ShowMod` 前缀、后缀或终结器补丁除外），或针对 Steamworks 类型 `SteamUGC`、`SteamRemoteStorage`、`SteamUser`、`SteamFriends`、`SteamMatchmaking`、`SteamAPI`、`SteamClient`、`SteamGameServer*` 及其背后的绑定；
+- 调用或访问这些类型中非公开的成员（只有针对公开化（publicized）的游戏 DLL 编译出来的 DLL 才会带有），以及派生自这些类型的类；
 - 对保存玩家批准记录和模组顺序的键（`modTrustStore`、`modTrust`、`modTrustMac`、`modOrder`、`workshopOwners`、免责声明的键）进行的 `ES3` 写入；读取它们没有问题；
 - 调用信任层自己的写入方法：`ModLoader.SetModEnabled`、`ReorderMods`、`ForgetMod`、`ApproveAndEnable`、`SetDeveloperMode`，`ModTrust.Approve`、`Refresh`、`Revoke`、`MarkStopped`、`SetDeveloperMode`、`StoreFolderHash`，`ModTrustList.LoadUnsigned`、`TryFetchBlocking`，`ModWorkshop.Unsubscribe`。这些属于玩家的点击和游戏本身；运行时只要调用栈上有模组，游戏同样会拒绝它们。读取加载器（`ModLoader.Mods`、`IsModEnabled`、`ModTrust.Get`、`ModTrustList.Check`）是免费的，而且 `ModLoader.Mods` 是一份副本：增删其中的条目不会改变任何东西；
-- 2026 年 12 月 10 日的更新之后，所有 `reflection-external`、`native`、`dynamic-code` 和 `threads` 发现：扫描器看不透、或停不下来的能力不再是玩家可以批准的东西。其中包括在数据中指名代码并运行它：COM 激活（`Type.GetTypeFromProgID`、`GetTypeFromCLSID`、`Marshal.GetActiveObject`、`BindToMoniker`：一个 `WScript.Shell` 就能启动程序，而你的代码里从头到尾不出现 `Process`，算作 `reflection-external`），以及把 Newtonsoft 的 `TypeNameHandling` 设为 `None` 以外的值，无论是在设置中还是在 `[JsonProperty]` / `[JsonObject]` 特性中（反序列化器会实例化 JSON 指名的任何类型，算作 `dynamic-code`）。在那个日期之前它们只是警告；
+- 所有 `reflection-external`、`native`、`dynamic-code` 和 `threads` 发现。在 2026 年 12 月 10 日的更新之前，它们是清单可以声明的能力；扫描器看不透、或停不下来的东西不再是玩家可以批准的，仍然声明其中任何一种的清单同样会被拒绝。[下面的表格](#四种已停用的能力)列出了哪些算在内以及该改用什么。其中包括在数据中指名代码并运行它：COM 激活（`Type.GetTypeFromProgID`、`GetTypeFromCLSID`、`Marshal.GetActiveObject`、`BindToMoniker`：一个 `WScript.Shell` 就能启动程序，而你的代码里从头到尾不出现 `Process`，算作 `reflection-external`），以及把 Newtonsoft 的 `TypeNameHandling` 设为 `None` 以外的值，无论是在设置中还是在 `[JsonProperty]` / `[JsonObject]` 特性中（反序列化器会实例化 JSON 指名的任何类型，算作 `dynamic-code`）；
 - 从游戏中发布或修改 Steam 创意工坊物品或 Steam 云文件：`SteamUGC` 中所有创建、更新、删除、订阅、下载或取消订阅物品的方法（`CreateItem`、`StartItemUpdate`、`SetItem*`、`SubmitItemUpdate` 等），以及所有 `SteamRemoteStorage` 写入。模组由作者用 steamcmd 发布，绝不由游戏通过玩家的账户发布；
 - 账户访问：`SteamUser` 身份验证和加密应用票证、商店登录 URL 和语音，`SteamFriends` 和 `SteamMatchmaking` 的聊天消息和邀请，`SteamAPI`（`IsSteamRunning` 除外）、`SteamClient`、游戏服务器 API、对 Steam 库的 `DllImport`，以及指向 Steam 原生库文件（`steam_api64.dll`）或其导出函数的字符串常量。游戏运行时也会拦截这些调用：被发现这样做的模组会被停止并停用，该版本在这台电脑上再也无法启用。唯一的例外是游戏通过 `ModHelper.RequestSteamAuthTicket` 在 `steam-auth` 能力下替你的服务器签发的身份验证会话票证（见[下文](#向你的服务器证明玩家的-steam-身份)）；
 - 自带 `0Harmony`、MonoMod 或 Cecil，或任何与游戏程序集同名的 DLL（包括游戏已经附带的库，例如 `Newtonsoft.Json`）。请引用游戏自带的副本；
 - 文件夹中有 `<Assemblies>` 未列出的 DLL，或者所列 DLL 引用了既不是游戏的、未列出、也不是你 `<Prerequisites>` 中已安装模组所列程序集的程序集。运行时会不经扫描直接从你的文件夹加载这种文件，所以整个模组会被拒绝，直到清单把它列出来；
 - 扫描器无法读取的 DLL：无法解析的方法体或 `[HarmonyPatch]` 特性会导致模组被拒绝，而不是被跳过；
-- 自同一日期起，游戏为自身用途附带的工具库，它们代替调用者做上述规则拒绝或需要能力的事（在那之前 `mod-scan` 把这些调用列在 "from December 10, 2026" 之下，不计入任何能力）：对开发者控制台程序集（`QFSW.QC*`）的任何调用（`InvokeCommand` 会执行一个字符串，而它自带的命令可以按名称调用任何方法，所以算作 `reflection-external`），但显示控制台和向它写日志除外（`QuantumConsole.Instance`、`Activate`、`Deactivate`、`Toggle`、`LogToConsole`、`ClearConsole`）；用 `[Command]` 声明你自己的命令仍然自由，并且游戏运行时也会拒绝由模组代码发起的控制台命令（模组会被停止，与 `Process.Start` 相同）。另有三个文件辅助工具算作 `files`：对 `DseCecil` 的任何调用（它按路径读写程序集文件）、`CsvExport.ExportToFile`，以及 `StarphaseTools.Core` 的 `JsonUtils`；
-- 自同一日期起，标有 `[ModRestricted]` 的游戏方法，它们代替调用者做上述规则拒绝或需要能力的事，无论你是调用还是修补它们（改写存档方法路径参数的 Prefix 与直接调用是同一回事；在那之前 `mod-scan` 把两者都列为 "files (from December 10, 2026)"，不计入任何能力）：`SaveFiles` 的每一个方法（玩家的存档文件夹：算作 `files`），`PaperEditorFiles.OpenFolder` / `OpenFile` 和 `ModUIManager.OpenModFolder`（用系统外壳打开文件夹或文件：像 `Process` 一样被拒绝）。标记指明规则；`mod-scan` 会显示原因。这个列表会随着游戏添加此类辅助方法而增长。
+- 游戏为自身用途附带的工具库，它们代替调用者做上述规则拒绝或需要能力的事：对开发者控制台程序集（`QFSW.QC*`）的任何调用（`InvokeCommand` 会执行一个字符串，而它自带的命令可以按名称调用任何方法，所以算作 `reflection-external`），但显示控制台和向它写日志除外（`QuantumConsole.Instance`、`Activate`、`Deactivate`、`Toggle`、`LogToConsole`、`ClearConsole`）；用 `[Command]` 声明你自己的命令仍然自由，并且游戏运行时也会拒绝由模组代码发起的控制台命令（模组会被停止，与 `Process.Start` 相同）。另有三个文件辅助工具算作 `files`：对 `DseCecil` 的任何调用（它按路径读写程序集文件）、`CsvExport.ExportToFile`，以及 `StarphaseTools.Core` 的 `JsonUtils`；
+- 标有 `[ModRestricted]` 的游戏方法，它们代替调用者做上述规则拒绝或需要能力的事，无论你是调用还是修补它们（改写存档方法路径参数的 Prefix 与直接调用是同一回事）：`SaveFiles` 的每一个方法（玩家的存档文件夹：算作 `files`），`PaperEditorFiles.OpenFolder` / `OpenFile` 和 `ModUIManager.OpenModFolder`（用系统外壳打开文件夹或文件：像 `Process` 一样被拒绝）。标记指明规则；`mod-scan` 会显示原因。这个列表会随着游戏添加此类辅助方法而增长。
 
-你捆绑的第三方库会像你自己的代码一样被扫描，而且必须列出。其中许多在内部使用反射、`Reflection.Emit` 或指针，今天这需要写进你的 `<Capabilities>`，从 2026 年 12 月 10 日起则会导致模组被拒绝；请优先使用游戏已经附带的库（它们不会被扫描）。图片、音频、JSON、XML 或 `.resources` 文件作为嵌入资源没有问题。
+你捆绑的第三方库会像你自己的代码一样被扫描，而且必须列出。其中许多在内部使用反射、`Reflection.Emit` 或指针，这会导致模组被拒绝；请优先使用游戏已经附带的库（它们不会被扫描）。图片、音频、JSON、XML 或 `.resources` 文件作为嵌入资源没有问题。
+
+#### 四种已停用的能力
+
+`reflection-external`、`native`、`dynamic-code` 和 `threads` 在 2026 年 12 月 10 日的更新之前是能力。它们不能再被声明：每一条发现都会导致模组被拒绝。
+
+| 拒绝的内容 | 触发条件 | 改用什么 |
+|---|---|---|
+| `reflection-external` | `Type.GetType`、`GetMethod` / `GetField` / `GetProperty` / `InvokeMember`、`Assembly.GetType` / `GetTypes`、使用**拼接出的**名称或类型的 `AccessTools` 或 `Traverse`（`someObject.GetType()`、运行时拼出的字符串），或者字面类型位于 `System.`、`UnityEngine.`、`HarmonyLib.`、`Steamworks.`、`ES3` 之下且成员名也不是字面量（UI 命名空间 `UnityEngine.UI`、`TMPro` 和 `UnityEngine.EventSystems` 是免费的；字面类型加字面成员，如 `typeof(List<GameItem>).GetConstructor(...)` 或 `AccessTools.Method(typeof(string), "Concat")`，按对该成员的直接调用来判断：除非该成员是规则拒绝或收取能力的，否则免费，所以 Transpiler 可以取得它需要的 BCL 成员；`System.Type`、`System.Reflection.*` 和 Harmony 自己的辅助类型仍属于 reflection-external）；C# 的 `dynamic` 关键字（它编译为运行时绑定器）。扫描器无法读取这种代码触及了什么 | `typeof(GameItem)` 或游戏类型的字面名称是免费的；其他情况见[反射](#反射)（`ModReflect`）和[依赖另一个模组](#依赖另一个模组) |
+| `native` | `DllImport`、`unsafe` 代码与指针、`calli`、`Marshal`、`UnsafeUtility`。原生调用能在没有任何可供扫描器检查的名称的情况下做任何事 | 无：游戏模组不需要原生代码。如果某个游戏功能只能通过原生代码触及，请申请一个 `ModHelper` 入口 |
+| `dynamic-code` | `Assembly.Load*`、`AppDomain.Load`、`Reflection.Emit`、`Activator.CreateInstanceFrom`、`Activator.CreateInstance(assemblyName, ...)`、编译表达式树（`Expression.Compile()`）、`BinaryFormatter` 及其他 `Formatters` 反序列化器、`CSharpCodeProvider`、`System.ComponentModel.Composition.Hosting` 的 MEF 目录（catalog）。不计入：Harmony Transpiler 处理的 `OpCode` / `OpCodes`、`Label`、`LocalBuilder` 和 `ILGenerator`（没有 `DynamicMethod` 或 `TypeBuilder` 它们生成不了任何东西），所以普通的 Transpiler 不需要任何能力。运行时才到来的代码是扫描器从未见过的代码 | 为了性能而编译的表达式树：`ModReflect.Method<TDelegate>`（只查找一次的已绑定委托）；不带 `TypeNameHandling` 的 `Newtonsoft.Json` 和 `JsonUtility` 一直是免费的；脚本或插件框架无法在创意工坊上发布 |
+| `threads` | 在游戏关闭你的模组之后仍会继续运行的代码：`new Thread` / `Thread.Start`、`ThreadPool.QueueUserWorkItem`、`System.Threading.Timer`、`System.Timers.Timer`、`Task.Run`、`new Task`、`Task.Start`、`Task.Delay`、`ContinueWith`、`Task.Factory.StartNew`、`Parallel.*`，以及在不属于你自己的 MonoBehaviour 上调用 `StartCoroutine` / `Invoke` / `InvokeRepeating`（在你自己的组件里用 `this` 调用没有问题）。被封禁的模组必须在当帧内停止，而没有人能停止它自己启动的线程 | `ModHelper.StartCoroutine`、`Delay` 和 `RunInBackground`，加载器停止模组时会一并取消它们（见[后台工作](#后台工作)） |
+
+只有游戏自己的类型（`Assembly-CSharp`）、你自己的类型、你的前置模组的类型、上面提到的 UI 命名空间，以及游戏自带的两个表现层库可以自由反射和打补丁：Febucci Text Animator（`Febucci.*`，打字机和文字特效，翻译模组可能需要挂钩它）和 DOTween（`DG.Tweening.*`、`DG.DemiLib.*`）。游戏 `Managed` 文件夹中的其他库（`Newtonsoft.Json`、开发者控制台 `QFSW.QC`、`RNGNeeds` 等）不是游戏自己的代码：调用它们的公开 API 和以前一样自由，但对它们打补丁，或不指明成员的反射，会像对系统类型打补丁一样算作 `reflection-external`。扫描器会沿 IL 回溯到产生类型或名称的那条指令，可以穿过只赋值一次的局部变量（`Type t = typeof(X); t.GetMethod(...)`）和编译器生成的栈上副本；无法判断时（值来自方法调用、参数、`PropertyType`、多处赋值的局部变量、分支）按"拼接"处理，所以请优先写 `AccessTools.Method(typeof(PlayerStore), "ModCash")` 而不是用字符串拼出的 `AccessTools.Method("PlayerStore:ModCash")`，优先用 `typeof(X)` 而不是 `someObject.GetType()`。`typeof(游戏类型).Assembly.GetType("另一个游戏类型")` 之后对结果的查找按字面名称读取，和 `Type.GetType("字面名")` 一样免费；来自 `PropertyType`、参数或多处赋值的局部变量的 `Type` 则不是，此时该用 `ModReflect`。使用裸名称的 `AccessTools.TypeByName("Name")` 只有当游戏或你的模组确实有这个名字的类型时才免费（Harmony 也能按裸名称找到 `System` 类型，所以未知的裸名称按拼接处理）；其他情况请用带命名空间的名称。当类型确实只有运行时才知道时，用 [`ModReflect`](#反射)：由游戏替你查找并检查目标。
 
 ### 发布前自查
 
-打开控制台（F8），运行 `mod-scan <你的模组ID>`（任何已列出的模组，启用与否均可）或 `mod-scan <文件夹路径>`。它会打印清单中的作者、每个 `<GameVersions>` 条目对当前游戏的判定（`game versions`，见[游戏版本](#游戏版本)）、所列程序集、文件夹中未列出的 DLL、扫描了多少方法、清单声明的能力（`declared`）、扫描器检测到的能力（`detected`）、一份 `from December 10, 2026` 列表（到那一天才开始计入的内容，今天其中任何一项都不会拒绝模组或计入能力）、每条发现（格式为 `能力: 类型.方法 -> 引用了什么`）、所有一律拒绝的标记、某个 DLL 无法读取时的 `ERROR:` 行，以及一行 `fingerprint:`，即这个确切版本的哈希，批准记录和开发者名单引用的就是它，后面是每个所列 DLL 的哈希。修改清单直到 `declared` 覆盖 `detected` 且没有一律拒绝的标记。如果某条发现出乎意料，方法名告诉你该看哪里；大多数 `reflection-external` 发现改用 `typeof(...)` 就能消除。
-
-出现 `DEPRECATED` 行表示模组仍在使用或声明 `reflection-external`、`native`、`dynamic-code`、`threads` 中的某些能力（该行会指出是哪些）：今天仍被接受，2026 年 12 月 10 日的游戏更新将拒绝，所以请把这一行当作一律拒绝的标记来处理，修正它列出的位置（见[反射](#反射)和上面的能力表）。
+打开控制台（F8），运行 `mod-scan <你的模组ID>`（任何已列出的模组，启用与否均可）或 `mod-scan <文件夹路径>`。它会打印清单中的作者、每个 `<GameVersions>` 条目对当前游戏的判定（`game versions`，见[游戏版本](#游戏版本)）、所列程序集、文件夹中未列出的 DLL、扫描了多少方法、清单声明的能力（`declared`）、扫描器检测到的能力（`detected`）、一份 `announced, counted by a later update` 列表（之后的某次更新才开始计入的内容，今天其中任何一项都不会拒绝模组或计入能力）、每条发现（格式为 `能力: 类型.方法 -> 引用了什么`）、所有一律拒绝的标记、某个 DLL 无法读取时的 `ERROR:` 行，以及一行 `fingerprint:`，即这个确切版本的哈希，批准记录和开发者名单引用的就是它，后面是每个所列 DLL 的哈希。修改清单直到 `declared` 覆盖 `detected` 且没有一律拒绝的标记。如果某条发现出乎意料，方法名告诉你该看哪里；大多数 `reflection-external` 发现改用 `typeof(...)` 就能消除。
 
 像玩家一样测试时还有两个有用的命令：`mod-trust` 列出这台电脑上记录的批准（哈希、能力、开发者模式，创意工坊模组还有物品和发布者 id）以及本次会话中每个模组的信任状态；`mod-trust-list` 显示开发者远程名单的状态。F8 控制台是 Quantum Console：`user-commands` 列出游戏自己的命令（`loot-list`、`mod-scan` 等），`all-commands` 列出全部命令，包括引擎级的。
 
@@ -1767,6 +1797,8 @@ string folder = ModHelper.GetModDataFolder("my_mod_id");                      //
 绝对路径、空路径或逃出文件夹的路径（`../`）会抛出 `ArgumentException`。不要往模组文件夹里写入：Steam 每次更新都会覆盖创意工坊文件夹。
 
 `LoadModAssetBundle` 用来代替 `AssetBundle.LoadFromFile`，后者算作 `files` 能力。对已经加载的资源包，Unity 会返回 null，所以请保留拿到的那个，用完后调用 `bundle.Unload(...)`。
+
+`ModHelper.SetModVideoFile(player, "my_mod_id", "Videos/intro.mp4")` 用来代替自己设置 `VideoPlayer.url`，后者自之后的某次更新起算作 `network`。文件不存在时返回 false。
 
 其他模组的数据文件夹是只读的：把它的 id 传给 `ReadModDataFileText` / `Bytes`、`ModDataFileExists` 或 `ListModDataFiles` 可以读取它共享的内容，但当 id 指向另一个已安装模组的文件夹时，`WriteModDataFileText` / `Bytes` 和 `DeleteModDataFile` 会抛出 `UnauthorizedAccessException`。你自己的 id 的其他写法（只要落到你自己的文件夹，例如 `CoolMod` 写成 `"coolmod"`），以及没有任何已安装模组使用的 id，都可以写入。文件夹名会把点换成下划线并且不区分大小写，所以当两个已安装模组的 id 落到同一个文件夹（`my.mod` 和 `my_mod`）时，只有拼写与文件夹名完全一致的 id 才能写入。
 
@@ -1859,7 +1891,7 @@ Harmony 是一个运行时修补库，让你能在游戏中任意方法之前、
 
 你不需要自己调用 `Harmony.PatchAll()`。游戏会扫描每个已加载的模组程序集，并应用它找到的每个 `[HarmonyPatch]` 类。只要声明补丁类（见下文），模组一启用它们就会生效。
 
-> ⚠️ **模组扫描器如何看待补丁。** 修补游戏代码不需要声明任何能力。游戏之外的补丁目标按反射目标来判断：`[HarmonyPatch(typeof(System.IO.File), "WriteAllBytes")]`、`[HarmonyPatch("UnityEngine.Application", "OpenURL")]` 或用 `AccessTools.Method(typeof(某个系统类型), ...)` 取得的目标属于 `reflection-external`（已弃用，2026 年 12 月 10 日起拒绝）；你自己的类型、你的前置模组的类型、UI 命名空间 `UnityEngine.UI`、`TMPro`、`UnityEngine.EventSystems`，以及游戏自带的文字动画库和补间库（`Febucci.*`、`DG.Tweening.*`）是免费的；对游戏 `Managed` 文件夹中其他任何库打的补丁，自 2026 年 12 月 10 日起归入 `reflection-external`。Transpiler 按它指名的内容判断：`CodeInstruction.Call(typeof(X), "Y")`、`ldtoken`、`AccessTools` 和 `typeof(X).GetMethod` 遵循与其他地方相同的规则，所以生成一个对系统方法的调用会在指名该方法的地方被拒绝，而不是在运行时。运行时，在你的 Transpiler 改写过的方法内部执行的代码算作你的代码：游戏的绊线和 `ModHelper` 的归属检查会把它归到你的模组，所以一个被改写的游戏方法若启动了程序，会像直接调用一样让你的模组被停止。玩家启用模组时有三种情况会被直接拒绝：针对加载器或信任代码（`ModLoader`、`ModTrust*`、`ModScanner` 以及[一律拒绝的情况](#一律拒绝的情况)中列出的其他类型）的补丁；传入字面 `null` id 调用的 `Harmony.UnpatchAll()`（它会移除所有模组的补丁）；以及自带 `0Harmony.dll`。请使用游戏自带的副本。应用你补丁的 `Harmony` 实例由加载器持有（`ModLoader.Mods.Find(m => m.Manifest.ID == "my_mod_id").HarmonyInstance`，id 为 `"mod.my_mod_id"`）；如果你为手动应用的补丁创建了自己的实例，请用它自己的 id 撤销，绝不要不带 id。通过 `AccessTools` 或反射触及 Unity、.NET 或 Harmony 内部，或者在运行时用字符串拼出类型和成员名，属于已弃用的 `reflection-external` 能力，2026 年 12 月 10 日的游戏更新将拒绝它；`typeof(游戏类型)` 和游戏类型的字面名称是免费的，而 `ModReflect.Target(type, "Method")` 能为只有运行时才知道名字的方法提供补丁目标。详情见[能力声明与扫描器](#能力声明与扫描器)和[反射](#反射)。
+> ⚠️ **模组扫描器如何看待补丁。** 修补游戏代码不需要声明任何能力。游戏之外的补丁目标按反射目标来判断：`[HarmonyPatch(typeof(System.IO.File), "WriteAllBytes")]`、`[HarmonyPatch("UnityEngine.Application", "OpenURL")]` 或用 `AccessTools.Method(typeof(某个系统类型), ...)` 取得的目标属于 `reflection-external`，会被拒绝；你自己的类型、你的前置模组的类型、UI 命名空间 `UnityEngine.UI`、`TMPro`、`UnityEngine.EventSystems`，以及游戏自带的文字动画库和补间库（`Febucci.*`、`DG.Tweening.*`）是免费的；对游戏 `Managed` 文件夹中其他任何库打的补丁同样属于 `reflection-external`。Transpiler 按它指名的内容判断：`CodeInstruction.Call(typeof(X), "Y")`、`ldtoken`、`AccessTools` 和 `typeof(X).GetMethod` 遵循与其他地方相同的规则，所以生成一个对系统方法的调用会在指名该方法的地方被拒绝，而不是在运行时。运行时，在你的 Transpiler 改写过的方法内部执行的代码算作你的代码：游戏的绊线和 `ModHelper` 的归属检查会把它归到你的模组，所以一个被改写的游戏方法若启动了程序，会像直接调用一样让你的模组被停止。玩家启用模组时有三种情况会被直接拒绝：针对加载器或信任代码（`ModLoader`、`ModTrust*`、`ModScanner` 以及[一律拒绝的情况](#一律拒绝的情况)中列出的其他类型）的补丁；传入字面 `null` id 调用的 `Harmony.UnpatchAll()`（它会移除所有模组的补丁）；以及自带 `0Harmony.dll`。请使用游戏自带的副本。应用你补丁的 `Harmony` 实例由加载器持有（`ModLoader.Mods.Find(m => m.Manifest.ID == "my_mod_id").HarmonyInstance`，id 为 `"mod.my_mod_id"`）；如果你为手动应用的补丁创建了自己的实例，请用它自己的 id 撤销，绝不要不带 id。通过 `AccessTools` 或反射触及 Unity、.NET 或 Harmony 内部，或者在运行时用字符串拼出类型和成员名，属于 `reflection-external`，会被拒绝；`typeof(游戏类型)` 和游戏类型的字面名称是免费的，而 `ModReflect.Target(type, "Method")` 能为只有运行时才知道名字的方法提供补丁目标。详情见[能力声明与扫描器](#能力声明与扫描器)和[反射](#反射)。
 
 ### Postfix：在原方法之后运行
 
@@ -1942,11 +1974,11 @@ public static class TweakClient
 
 ## 反射
 
-只要扫描器能读出目标，对游戏类型的反射就是免费的：`typeof(PlayerStore).GetField("cash", ...)`、`AccessTools.Method(typeof(StoreClientManager), "GenerateClient")`、Harmony 的 `___privateField` 注入，或游戏类型的字面名称。扫描器读不出的东西它无法担保，所以其余的正在退出：拼接出的接收者（`someObject.GetType().GetField(...)`）、运行时拼出的类型或成员名、针对 `System.`、`UnityEngine.`（UI 命名空间除外）、`HarmonyLib.`、`Steamworks.` 或 `ES3` 之下任何内容的 `Type.GetType`，以及 `dynamic` 关键字。今天这些是带弃用警告的 `reflection-external` 能力；2026 年 12 月 10 日的游戏更新将拒绝它们，连同 `native` 和 `dynamic-code`，另外两种扫描器看不透的能力。
+只要扫描器能读出目标，对游戏类型的反射就是免费的：`typeof(PlayerStore).GetField("cash", ...)`、`AccessTools.Method(typeof(StoreClientManager), "GenerateClient")`、Harmony 的 `___privateField` 注入，或游戏类型的字面名称。扫描器读不出的东西它无法担保，所以其余的会被拒绝：拼接出的接收者（`someObject.GetType().GetField(...)`）、运行时拼出的类型或成员名、针对 `System.`、`UnityEngine.`（UI 命名空间除外）、`HarmonyLib.`、`Steamworks.` 或 `ES3` 之下任何内容的 `Type.GetType`，以及 `dynamic` 关键字。这些都是 `reflection-external` 发现，自 2026 年 12 月 10 日的游戏更新起被拒绝，`native` 和 `dynamic-code` 这另外两种扫描器看不透的东西也一样。
 
 **`ModReflect`** 是替代方案。你把对象或名称交给它，游戏替你查找成员，并在调用那一刻检查该成员的声明类型是否在你的模组可触及的范围内：
 
-- 游戏自己的类型，模组加载器和信任类型（`ModLoader`、`ModTrust*`、`ModScanner`、`ModSteam*`、`ModWorkshop`、`SteamManager`、`PaperBookRegistry`、`ModWindowControl`、`ModReflect` 自身）以及 Easy Save 类型除外；
+- 游戏自己的类型，模组加载器和信任类型（`ModLoader`、`ModTrust*`、`ModScanner`、`ModSteam*`、`ModWorkshop`、`SteamManager`、`PaperBookRegistry`、`ModWindowControl`、`GunModPlacements`、`ModUIManager`、`ModEnablePromptUI`、`ModWarningUI`、`ModReflect` 自身）以及 Easy Save 类型除外；
 - 你自己的程序集；
 - 你的清单在 `<Prerequisites>` 中列出的模组的程序集，前提是它们正在运行；
 - 引擎 UI 命名空间 `UnityEngine.UI`、`TMPro` 和 `UnityEngine.EventSystems`，以及游戏自带的文字动画库和补间库（`Febucci.*`、`DG.Tweening.*`、`DG.DemiLib.*`）。
@@ -2014,7 +2046,7 @@ ModHelper.OffMessage("listener_mod", "provider_mod:sold");   // 停止监听（�
 
 ## 后台工作
 
-当开发者封禁某个模组或暂停全部模组时，游戏会立即停止它：补丁、钩子、组件、协程。模组自己启动的线程、计时器或任务没有人能停止，这就是为什么启动它们属于 `threads` 能力，已弃用并自 2026 年 12 月 10 日起拒绝。你改用的这些以游戏的名义运行，并随模组一起结束：
+当开发者封禁某个模组或暂停全部模组时，游戏会立即停止它：补丁、钩子、组件、协程。模组自己启动的线程、计时器或任务没有人能停止，这就是为什么启动它们会被拒绝（`threads`）。你改用的这些以游戏的名义运行，并随模组一起结束：
 
 ```csharp
 // 游戏加载器对象上的协程；模组被停止时一并停止。每一步都在各自的 try/catch 中运行：
@@ -2051,14 +2083,14 @@ ModHelper.RunOnMainThread("my_mod", () => UpdateLabel());
 | 模组出现了但什么都没发生 | 模组没有启用，或者启用后没有重启。**启用、禁用和重新排序都要到下次启动才生效。** |
 | 模组已启用，但显示警告图标和"未加载：……" | 这次启动信任检查没有放行它。*尚未在这台电脑上批准*：选中它并点击**审核并启用**。*自你批准后已更改（原因）*：你的文件以需要重新批准的方式变化了；原因是以下之一："新版本需要新的能力"、"新版本使用了未声明的能力"、"新版本被模组扫描器拒绝"、"文件夹中包含清单未列出的 DLL"、"它现在来自与已批准副本不同的地方"或"它是另一个创意工坊物品"（本地副本与订阅之间切换）、"无法检查它的文件"（DLL 被你的编译或杀毒软件锁定）。按提示修正，再**审核并启用**。*已被开发者封禁*：该版本在远程封禁名单上。*模组加载已被开发者暂停*：面向所有人的紧急暂停，你这边无需做任何事。开发本地模组时，在详情面板打开**开发者模式**，重新编译就无需这一步。 |
 | 启用被拒绝：使用了清单未声明的能力（"uses capabilities its manifest does not declare"） | 在 F8 控制台运行 `mod-scan <id>`：每条发现都指出方法和它触及的 API。要么在 `<Capabilities>` 中声明该能力，要么改用无需能力的替代方案（见[声明能力](#声明能力)中的表格）。大多数 `reflection-external` 发现改用 `typeof(游戏类型)` 代替字符串就能消除，其余的改走 [`ModReflect`](#反射)。 |
-| 模组菜单在我的模组上显示"使用了下一次游戏更新将拒绝的能力（……）"，或 `mod-scan` 打印了 `DEPRECATED` 行 | 你的模组使用了 `reflection-external`、`native`、`dynamic-code` 或 `threads`，或者清单声明了它们。今天它仍会加载；2026 年 12 月 10 日的更新之后就不会了。`mod-scan` 列出每一处：拼接出的接收者改为 `typeof(...)`，运行时的名称改用 [`ModReflect`](#反射)，反射进另一个模组改为 `<Prerequisites>` 引用，编译的表达式树改用 `ModReflect.Method<TDelegate>`，对引擎或系统方法的补丁改为对游戏代码的补丁，线程、计时器和任务改用 [`ModHelper.StartCoroutine` / `RunInBackground`](#后台工作)，去掉 `DllImport` 和 `unsafe` 代码，然后从 `<Capabilities>` 中删掉这些能力，并在 2026 年 12 月 10 日之前发布你的更新。在那之前，本次更新新增规则发现的内容（线程、游戏之外的补丁目标、COM 激活、`TypeNameHandling`、`[ModRestricted]` 辅助方法）不会阻止启用，并会显示在玩家的确认框中；本次更新之前扫描器就能检测到的内容（通过既有规则发现的 `reflection-external`、`native`、`dynamic-code`）仍然必须像以前一样声明。 |
+| 我的模组因 `reflection-external`、`native`、`dynamic-code` 或 `threads` 被拒绝，或者在 2026 年 12 月 10 日的更新之后不再加载 | 这四种不再是能力：用到其中任何一种的代码会导致模组被拒绝，仍然声明它们的清单也一样。`mod-scan` 列出每一处：拼接出的接收者改为 `typeof(...)`，运行时的名称改用 [`ModReflect`](#反射)，反射进另一个模组改为 `<Prerequisites>` 引用，编译的表达式树改用 `ModReflect.Method<TDelegate>`，对引擎或系统方法的补丁改为对游戏代码的补丁，线程、计时器和任务改用 [`ModHelper.StartCoroutine` / `RunInBackground`](#后台工作)，去掉 `DllImport` 和 `unsafe` 代码，然后从 `<Capabilities>` 中删掉这些能力。 |
 | 启用被拒绝："声明了模组已不能再使用的能力"（"declares capabilities mods can no longer use"） | 拒绝 `reflection-external`、`native`、`dynamic-code` 和 `threads` 的游戏更新已经发布，而清单仍声明其中之一，或代码仍在使用。修法同上一行。 |
 | `mod-scan` 指出某个游戏方法并附有"(... named by the caller)"或"(opens a ... with the shell)" | 该方法带有 `[ModRestricted]`：它代替你做规则拒绝或需要能力的事。这条发现按它指明的规则计算（`files`，或 `process` 式的拒绝）。文件请用 `ModData` 辅助方法，不要用系统外壳打开文件夹或文件。 |
 | `ModReflectAccessException: ... is out of reach` | 该成员的声明类型超出了你的范围：引擎或系统类型（只有 `UnityEngine.UI`、`TMPro`、`UnityEngine.EventSystems` 以及文字动画库和补间库 `Febucci.*`、`DG.Tweening.*`、`DG.DemiLib.*` 可触及）、加载器或 Easy Save 类型，或不在你 `<Prerequisites>` 中的另一个模组。控制台的 `mod-reflect` 列出被拒绝的查找及原因。 |
 | 启用被拒绝：被模组扫描器拒绝（"refused by the mod scanner"），或文件夹中有清单未列出的 DLL（"DLLs in its folder that its manifest does not list"） | 一律拒绝的情况：文件夹中有未列出的 DLL，或引用了既不是游戏的也未列出的程序集；嵌入了可执行文件或加密资源；可疑的字符串常量；传入 `null` id 的 `UnpatchAll()`；针对加载器的补丁；或自带 `0Harmony`。`mod-scan` 会指出是哪一条。见[一律拒绝的情况](#一律拒绝的情况)。 |
 | 控制台中出现 `[你的模组名] Error: ...`，模组菜单中你的模组旁有警告图标 | 你的 DLL 加载失败（缺少它引用的库，或目标框架不对），某个 DLL 使用了游戏程序集的名字，或者 `Init`、`OnEnable` 或某个 Harmony 补丁抛出了异常。这一行写明了异常，后面紧跟完整的堆栈跟踪。`Mods/` 文件夹中的模组加载失败时，控制台会在启动时自动打开（需要 `dev.txt` 存在；创意工坊模组只显示警告图标）。该模组仍留在已启用列表中，方便你停用它。 |
 | 代码改动没有生效 | 你复制的是旧 DLL。重新构建（`dotnet build -c Release`）；用 `create-mod.bat` 创建的项目会自动安装到 `Mods\`，否则把 `bin/Release/netstandard2.1/` 中新鲜的 DLL 复制到模组文件夹。然后看一下模组菜单：重新编译会改变哈希，没有打开**开发者模式**时模组可能在等待**审核并启用**。 |
-| 我捆绑的库被拒绝，或迫使我声明能力 | 你附带的每个 DLL 都必须列在 `<Assemblies>` 中，并且会像你的代码一样被扫描。游戏已经附带的库（`0Harmony`、`Newtonsoft.Json`、Unity 程序集）完全不能捆绑；请引用游戏的副本。其他在内部使用 `Reflection.Emit`、按名称反射或指针的库，今天会让这些能力变成你需要声明的能力，从 2026 年 12 月 10 日起则会导致模组被拒绝：选一个不这样做的库，或者不用它来实现该功能。 |
+| 我捆绑的库被拒绝，或迫使我声明能力 | 你附带的每个 DLL 都必须列在 `<Assemblies>` 中，并且会像你的代码一样被扫描。游戏已经附带的库（`0Harmony`、`Newtonsoft.Json`、Unity 程序集）完全不能捆绑；请引用游戏的副本。其他在内部使用 `Reflection.Emit`、按名称反射或指针的库，会导致模组被拒绝：选一个不这样做的库，或者不用它来实现该功能。 |
 | 物品显示"未知"占位精灵图 | 传给 `SetSpriteAndShapeFromMod` 的 `spriteKey` 或模组 ID 不匹配。键是**文件名**（不含扩展名和文件夹）；ID 是你清单中的 `<ID>`，**不是**文件夹名。检查控制台中的 `item sprite(s) loaded` 数量。 |
 | 某个精灵图文件被完全忽略 | 它没有*直接*放在 `Textures/Items/` 下（子文件夹不会被扫描），或者它不是 `.png`/`.jpg`。 |
 | `PlaySound` 返回 false / 警告 `Audio identifier ... was not found` | 模组 ID 或声音键不匹配。完整标识是 `<清单 ID>:<不含扩展名的文件名>`。检查控制台中的 `sound(s) loaded` 数量。声音也会在启动后几帧才加载完成（如果播放得很早，请[等待它们](#如何知道资源已就绪)）。 |
